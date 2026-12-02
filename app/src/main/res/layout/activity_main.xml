@@ -189,6 +189,13 @@
             android:text="@string/import_legacy" />
 
         <Button
+            android:id="@+id/btnImportBackup"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/import_legacy_backup" />
+
+        <Button
             android:id="@+id/btnDonate"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

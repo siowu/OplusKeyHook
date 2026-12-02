@@ -36,7 +36,9 @@
 
 ### 导入旧版配置
 
-旧版 `key_action.xml` 可以迁移到新版的 Remote Preferences。升级前，用具备 Root 权限的文件管理器从 `/data/misc` 下找到以 `prefs/me.siowu.OplusKeyHook/key_action.xml` 结尾的文件，并复制到可通过系统文件选择器访问的位置。激活新版后，点击「导入旧版配置」并选择该文件。点击确认会覆盖对应的快捷键设置，包括其中的 Shell 命令。
+激活新版后，点击「一键导入旧版配置」。应用会自动查找旧版 `key_action.xml`，必要时通过你已授予应用的 Root 权限读取，完成后将配置保存到 Remote Preferences。若新版已有设置，会先提示确认是否覆盖，覆盖范围包括对应快捷键设置及其中配置的 Shell 命令。
+
+如果旧文件不可见、已移走，或未授予应用 Root 权限，可使用「从备份文件导入」。此方式需要你已有 `key_action.xml` 备份才能手动导入。旧文件通常位于 `/data/misc` 下，以 `prefs/me.siowu.OplusKeyHook/key_action.xml` 结尾，可用具备 Root 权限的文件管理器查找并备份。
 
 ## 🎯后续规划
 

@@ -4,7 +4,13 @@
     <string name="service_disconnected">尚未连接 LSPosed。请确认框架支持 API 102，模块已激活，再重新打开设置。</string>
     <string name="settings_saved">已保存</string>
     <string name="settings_save_failed">保存失败，请检查模块是否已连接 LSPosed。</string>
-    <string name="import_legacy">导入旧版配置</string>
+    <string name="import_legacy">一键导入旧版配置</string>
+    <string name="import_legacy_backup">从备份文件导入</string>
+    <string name="import_legacy_overwrite">新版已有设置。导入会覆盖对应的快捷键配置。</string>
+    <string name="import_legacy_progress">正在导入旧版配置…</string>
+    <string name="import_legacy_success">旧版配置已导入</string>
+    <string name="import_legacy_auto_failed">无法自动导入</string>
+    <string name="import_legacy_auto_failed_hint">请确认旧配置仍在手机上，并在 Root 管理器为「快捷键自定义」授权后重试。也可以选择之前保存的备份文件。</string>
     <string name="import_legacy_confirm">导入会覆盖文件中的对应设置，包括按键触发的 Shell 命令。请确认这是你自己的 key_action.xml。</string>
     <string name="import_legacy_failed">导入失败，请检查 key_action.xml 和 LSPosed 连接。</string>
     <string name="shell_permission">Shell 命令需要 Root</string>

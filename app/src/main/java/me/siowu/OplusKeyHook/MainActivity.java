@@ -26,14 +26,15 @@ public class MainActivity extends AppCompatActivity {
     private Spinner spinnerGesture, spinnerType, spinnerCommon;
     private EditText editPackage, editActivity, editUrlScheme, editxiaobuShortcuts, editShell;
     private LinearLayout layoutCommon, layoutCustomActivity, layoutUrlScheme, layoutxiaobuShortcuts, layoutShell;
-    private Button btnSave, btnImport, btnDonate;
+    private Button btnSave, btnImport, btnImportBackup, btnDonate;
     private TextView serviceStatus;
     private CheckBox checkboxVibrate, checkboxExecuteWhenScreenOff;
+    private boolean importing;
 
     private final ActivityResultLauncher<String[]> selectLegacyConfig =
             registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
                 if (uri != null) {
-                    confirmImport(uri);
+                    confirmBackupImport(uri);
                 }
             });
 
@@ -59,6 +60,7 @@ public class MainActivity extends AppCompatActivity {
         checkboxExecuteWhenScreenOff = findViewById(R.id.checkboxExecuteWhenScreenOff);
         btnSave = findViewById(R.id.btnSave);
         btnImport = findViewById(R.id.btnImport);
+        btnImportBackup = findViewById(R.id.btnImportBackup);
         serviceStatus = findViewById(R.id.serviceStatus);
         btnDonate = findViewById(R.id.btnDonate);
 
@@ -109,8 +111,8 @@ public class MainActivity extends AppCompatActivity {
         });
 
         btnSave.setOnClickListener(v -> saveConfig());
-        btnImport.setOnClickListener(v -> selectLegacyConfig.launch(
-                new String[]{"application/xml", "text/xml", "application/octet-stream"}));
+        btnImport.setOnClickListener(v -> importFromDevice());
+        btnImportBackup.setOnClickListener(v -> selectBackup());
         btnDonate.setOnClickListener(v -> showDonateDialog());
 
         loadGestureConfig(0); // 默认加载【短按】
@@ -130,12 +132,18 @@ public class MainActivity extends AppCompatActivity {
 
     private void refreshConnection() {
         boolean connected = SPUtils.getPreferences() != null;
-        btnSave.setEnabled(connected);
-        btnImport.setEnabled(connected);
+        updateActionButtons(connected);
         serviceStatus.setVisibility(connected ? View.GONE : View.VISIBLE);
         if (connected) {
             loadGestureConfig(spinnerGesture.getSelectedItemPosition());
         }
+    }
+
+    private void updateActionButtons(boolean connected) {
+        btnSave.setEnabled(connected && !importing);
+        btnImport.setEnabled(connected && !importing);
+        btnImportBackup.setEnabled(connected && !importing);
+        btnImport.setText(importing ? R.string.import_legacy_progress : R.string.import_legacy);
     }
 
     private void loadGestureConfig(int gesture) {
@@ -187,34 +195,88 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void confirmImport(Uri uri) {
+    private void importFromDevice() {
+        SharedPreferences preferences = SPUtils.getPreferences();
+        if (preferences == null) {
+            return;
+        }
+        if (preferences.getAll().isEmpty()) {
+            importLegacy(null);
+            return;
+        }
         new AlertDialog.Builder(this)
                 .setTitle(R.string.import_legacy)
-                .setMessage(R.string.import_legacy_confirm)
+                .setMessage(R.string.import_legacy_overwrite)
                 .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.import_legacy, (dialog, which) -> importLegacy(uri))
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> importLegacy(null))
                 .show();
     }
 
-    private void importLegacy(Uri uri) {
+    private void selectBackup() {
+        selectLegacyConfig.launch(new String[]{"application/xml", "text/xml", "application/octet-stream"});
+    }
+
+    private void confirmBackupImport(Uri uri) {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.import_legacy_backup)
+                .setMessage(R.string.import_legacy_confirm)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> importLegacy(uri))
+                .show();
+    }
+
+    private void importLegacy(Uri backup) {
+        if (importing) {
+            return;
+        }
         SharedPreferences preferences = SPUtils.getPreferences();
         if (preferences == null) {
             Toast.makeText(this, R.string.settings_save_failed, Toast.LENGTH_SHORT).show();
             return;
         }
-        boolean imported = false;
-        try (InputStream input = getContentResolver().openInputStream(uri)) {
-            if (input != null) {
-                imported = LegacyConfig.importXml(input, preferences);
+        importing = true;
+        updateActionButtons(true);
+        new Thread(() -> {
+            boolean imported = readLegacyConfig(backup, preferences);
+            runOnUiThread(() -> finishImport(imported, backup == null));
+        }, "OplusKeyHook-legacy-import").start();
+    }
+
+    private boolean readLegacyConfig(Uri backup, SharedPreferences preferences) {
+        try {
+            if (backup == null) {
+                return LegacyConfig.importInstalledConfig(getApplicationContext(), preferences);
+            }
+            try (InputStream input = getContentResolver().openInputStream(backup)) {
+                return input != null && LegacyConfig.importXml(input, preferences);
             }
         } catch (IOException | XmlPullParserException | RuntimeException e) {
-            Log.w("OplusKeyHook", "Unable to import legacy preferences", e);
+            Log.w("OplusKeyHook", "Unable to import legacy preferences: " + e.getClass().getSimpleName());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
+        return false;
+    }
+
+    private void finishImport(boolean imported, boolean fromDevice) {
+        importing = false;
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        updateActionButtons(SPUtils.getPreferences() != null);
         if (imported) {
             loadGestureConfig(spinnerGesture.getSelectedItemPosition());
+            Toast.makeText(this, R.string.import_legacy_success, Toast.LENGTH_SHORT).show();
+        } else if (fromDevice) {
+            new AlertDialog.Builder(this)
+                    .setTitle(R.string.import_legacy_auto_failed)
+                    .setMessage(R.string.import_legacy_auto_failed_hint)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.import_legacy_backup, (dialog, which) -> selectBackup())
+                    .show();
+        } else {
+            Toast.makeText(this, R.string.import_legacy_failed, Toast.LENGTH_SHORT).show();
         }
-        Toast.makeText(this, imported ? R.string.settings_saved : R.string.import_legacy_failed,
-                Toast.LENGTH_SHORT).show();
     }
 
     private String getPrefix(int gesture) {
