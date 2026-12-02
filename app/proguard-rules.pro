@@ -19,4 +19,7 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
--keep class me.siowu.OplusKeyHook.MainHook {*;}
+-dontwarn io.github.libxposed.annotation.**
+-keep class me.siowu.OplusKeyHook.MainHook {
+    public <init>();
+}

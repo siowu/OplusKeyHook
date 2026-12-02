@@ -1,3 +1,12 @@
 <resources>
     <string name="app_name">快捷键自定义</string>
+    <string name="module_description">ColorOS快捷键功能自定义 by酷安@西瓜味的奥利奥</string>
+    <string name="service_disconnected">尚未连接 LSPosed。请确认框架支持 API 102，模块已激活，再重新打开设置。</string>
+    <string name="settings_saved">已保存</string>
+    <string name="settings_save_failed">保存失败，请检查模块是否已连接 LSPosed。</string>
+    <string name="import_legacy">导入旧版配置</string>
+    <string name="import_legacy_confirm">导入会覆盖文件中的对应设置，包括按键触发的 Shell 命令。请确认这是你自己的 key_action.xml。</string>
+    <string name="import_legacy_failed">导入失败，请检查 key_action.xml 和 LSPosed 连接。</string>
+    <string name="shell_permission">Shell 命令需要 Root</string>
+    <string name="shell_permission_message">请启用模块的「系统桌面」作用域并重启桌面。按下已设置的快捷键时，在 Root 管理器中授权「系统桌面」。</string>
 </resources>

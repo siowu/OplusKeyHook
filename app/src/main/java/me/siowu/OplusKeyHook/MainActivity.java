@@ -1,23 +1,24 @@
 package me.siowu.OplusKeyHook;
 
 import android.app.AlertDialog;
-import android.content.Context;
-import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.widget.*;
 
-import com.google.android.material.button.MaterialButton;
-
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
+import org.xmlpull.v1.XmlPullParserException;
 
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
+import java.io.IOException;
+import java.io.InputStream;
+
+import me.siowu.OplusKeyHook.utils.LegacyConfig;
 import me.siowu.OplusKeyHook.utils.SPUtils;
 
 public class MainActivity extends AppCompatActivity {
@@ -25,25 +26,21 @@ public class MainActivity extends AppCompatActivity {
     private Spinner spinnerGesture, spinnerType, spinnerCommon;
     private EditText editPackage, editActivity, editUrlScheme, editxiaobuShortcuts, editShell;
     private LinearLayout layoutCommon, layoutCustomActivity, layoutUrlScheme, layoutxiaobuShortcuts, layoutShell;
-    private Button btnSave, btnDonate;
+    private Button btnSave, btnImport, btnDonate;
+    private TextView serviceStatus;
     private CheckBox checkboxVibrate, checkboxExecuteWhenScreenOff;
+
+    private final ActivityResultLauncher<String[]> selectLegacyConfig =
+            registerForActivityResult(new ActivityResultContracts.OpenDocument(), uri -> {
+                if (uri != null) {
+                    confirmImport(uri);
+                }
+            });
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
-
-        try {
-            SPUtils.init(this);
-        } catch (SecurityException e) {
-            runOnUiThread(() -> {
-                Toast.makeText(
-                        MainActivity.this,
-                        "请先激活模块",
-                        Toast.LENGTH_LONG
-                ).show();
-            });
-        }
 
         spinnerGesture = findViewById(R.id.spinnerGesture); // ⬅ 新增手势选择控件
         spinnerType = findViewById(R.id.spinnerType);
@@ -61,6 +58,8 @@ public class MainActivity extends AppCompatActivity {
         checkboxVibrate = findViewById(R.id.checkboxVibrate);
         checkboxExecuteWhenScreenOff = findViewById(R.id.checkboxExecuteWhenScreenOff);
         btnSave = findViewById(R.id.btnSave);
+        btnImport = findViewById(R.id.btnImport);
+        serviceStatus = findViewById(R.id.serviceStatus);
         btnDonate = findViewById(R.id.btnDonate);
 
         // 手势选择
@@ -110,51 +109,112 @@ public class MainActivity extends AppCompatActivity {
         });
 
         btnSave.setOnClickListener(v -> saveConfig());
+        btnImport.setOnClickListener(v -> selectLegacyConfig.launch(
+                new String[]{"application/xml", "text/xml", "application/octet-stream"}));
         btnDonate.setOnClickListener(v -> showDonateDialog());
 
         loadGestureConfig(0); // 默认加载【短按】
     }
 
+    @Override
+    protected void onStart() {
+        super.onStart();
+        SPUtils.observeConnection(this::refreshConnection);
+    }
+
+    @Override
+    protected void onStop() {
+        SPUtils.observeConnection(null);
+        super.onStop();
+    }
+
+    private void refreshConnection() {
+        boolean connected = SPUtils.getPreferences() != null;
+        btnSave.setEnabled(connected);
+        btnImport.setEnabled(connected);
+        serviceStatus.setVisibility(connected ? View.GONE : View.VISIBLE);
+        if (connected) {
+            loadGestureConfig(spinnerGesture.getSelectedItemPosition());
+        }
+    }
+
     private void loadGestureConfig(int gesture) {
+        SharedPreferences preferences = SPUtils.getPreferences();
+        if (preferences == null) {
+            return;
+        }
         String prefix = getPrefix(gesture);
 
-        spinnerType.setSelection(getTypeIndex(SPUtils.getString(prefix + "type", "无")));
-        spinnerCommon.setSelection(SPUtils.getInt(prefix + "common_index", 0));
+        spinnerType.setSelection(getTypeIndex(preferences.getString(prefix + "type", "无")));
+        spinnerCommon.setSelection(preferences.getInt(prefix + "common_index", 0));
 
-        editPackage.setText(SPUtils.getString(prefix + "package", ""));
-        editActivity.setText(SPUtils.getString(prefix + "activity", ""));
-        editUrlScheme.setText(SPUtils.getString(prefix + "url", ""));
-        editxiaobuShortcuts.setText(SPUtils.getString(prefix + "xiaobu_shortcuts", ""));
-        editShell.setText(SPUtils.getString(prefix + "shell", ""));
+        editPackage.setText(preferences.getString(prefix + "package", ""));
+        editActivity.setText(preferences.getString(prefix + "activity", ""));
+        editUrlScheme.setText(preferences.getString(prefix + "url", ""));
+        editxiaobuShortcuts.setText(preferences.getString(prefix + "xiaobu_shortcuts", ""));
+        editShell.setText(preferences.getString(prefix + "shell", ""));
 
-        checkboxVibrate.setChecked(SPUtils.getBoolean(prefix + "vibrate", true));
-        checkboxExecuteWhenScreenOff.setChecked(SPUtils.getBoolean(prefix + "screen_off", true));
+        checkboxVibrate.setChecked(preferences.getBoolean(prefix + "vibrate", true));
+        checkboxExecuteWhenScreenOff.setChecked(preferences.getBoolean(prefix + "screen_off", true));
 
         updateLayout(spinnerType.getSelectedItemPosition());
     }
 
     private void saveConfig() {
-        int gesture = spinnerGesture.getSelectedItemPosition();
-        String prefix = getPrefix(gesture);
-
-        SPUtils.putString(prefix + "type", (String) spinnerType.getSelectedItem());
-        SPUtils.putInt(prefix + "common_index", spinnerCommon.getSelectedItemPosition());
-        SPUtils.putString(prefix + "package", editPackage.getText().toString().trim());
-        SPUtils.putString(prefix + "activity", editActivity.getText().toString().trim());
-        SPUtils.putString(prefix + "url", editUrlScheme.getText().toString().trim());
-        SPUtils.putString(prefix + "xiaobu_shortcuts", editxiaobuShortcuts.getText().toString().trim());
-        SPUtils.putString(prefix + "shell", editShell.getText().toString().trim());
-
-        SPUtils.putBoolean(prefix + "vibrate", checkboxVibrate.isChecked());
-        SPUtils.putBoolean(prefix + "screen_off", checkboxExecuteWhenScreenOff.isChecked());
-
-        Toast.makeText(this, "已保存（3 秒后生效）", Toast.LENGTH_SHORT).show();
-
+        SharedPreferences preferences = SPUtils.getPreferences();
+        if (preferences == null) {
+            return;
+        }
+        String prefix = getPrefix(spinnerGesture.getSelectedItemPosition());
         String type = (String) spinnerType.getSelectedItem();
-        if (type.equals("自定义Shell命令")) {
+
+        boolean saved = preferences.edit()
+                .putString(prefix + "type", type)
+                .putInt(prefix + "common_index", spinnerCommon.getSelectedItemPosition())
+                .putString(prefix + "package", editPackage.getText().toString().trim())
+                .putString(prefix + "activity", editActivity.getText().toString().trim())
+                .putString(prefix + "url", editUrlScheme.getText().toString().trim())
+                .putString(prefix + "xiaobu_shortcuts", editxiaobuShortcuts.getText().toString().trim())
+                .putString(prefix + "shell", editShell.getText().toString().trim())
+                .putBoolean(prefix + "vibrate", checkboxVibrate.isChecked())
+                .putBoolean(prefix + "screen_off", checkboxExecuteWhenScreenOff.isChecked())
+                .commit();
+        Toast.makeText(this, saved ? R.string.settings_saved : R.string.settings_save_failed,
+                Toast.LENGTH_SHORT).show();
+
+        if (saved && "自定义Shell命令".equals(type)) {
             showShellPermissionDialog();
         }
+    }
 
+    private void confirmImport(Uri uri) {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.import_legacy)
+                .setMessage(R.string.import_legacy_confirm)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.import_legacy, (dialog, which) -> importLegacy(uri))
+                .show();
+    }
+
+    private void importLegacy(Uri uri) {
+        SharedPreferences preferences = SPUtils.getPreferences();
+        if (preferences == null) {
+            Toast.makeText(this, R.string.settings_save_failed, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean imported = false;
+        try (InputStream input = getContentResolver().openInputStream(uri)) {
+            if (input != null) {
+                imported = LegacyConfig.importXml(input, preferences);
+            }
+        } catch (IOException | XmlPullParserException | RuntimeException e) {
+            Log.w("OplusKeyHook", "Unable to import legacy preferences", e);
+        }
+        if (imported) {
+            loadGestureConfig(spinnerGesture.getSelectedItemPosition());
+        }
+        Toast.makeText(this, imported ? R.string.settings_saved : R.string.import_legacy_failed,
+                Toast.LENGTH_SHORT).show();
     }
 
     private String getPrefix(int gesture) {
@@ -214,21 +274,11 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    public void applyRootPermission() {
-        Intent intent = new Intent("me.siowu.OplusKeyHook.TRIGGER");
-        intent.putExtra("cmd", "su");
-        sendBroadcast(intent);
-    }
-
     private void showShellPermissionDialog() {
         new AlertDialog.Builder(this)
-                .setTitle("提示")
-                .setMessage("由于系统限制，执行Shell命令需要Root权限，否则无法执行。\n\n为避免后台限制导致命令无法被及时执行，模块现改用新方案: 委托「系统桌面」执行命令，请按照以下步骤授予权限: \n1. 在 LSPosed 等管理器中将模块作用域勾选「系统桌面」并长按强行停止。\n2. 完成上一步之后，点击下方按钮授予Root权限。\n\n如已授权请忽略本提示。")
-                .setCancelable(false)
-                .setNegativeButton("授予Root权限", (dialog, which) -> {
-                    applyRootPermission();
-                })
-//                .setPositiveButton("确定", null)
+                .setTitle(R.string.shell_permission)
+                .setMessage(R.string.shell_permission_message)
+                .setPositiveButton(android.R.string.ok, null)
                 .show();
     }
 

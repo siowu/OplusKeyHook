@@ -3,158 +3,156 @@ package me.siowu.OplusKeyHook.hooks;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.KeyEvent;
 
-import de.robv.android.xposed.XSharedPreferences;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedHelpers;
+import java.lang.reflect.Method;
 
+import io.github.libxposed.api.XposedModule;
 
 public class KeyHook {
 
-    XSharedPreferences sp = null;
-    private long lastDownTime = 0;
-    private long lastUpTime = 0;
-    private int clickCount = 0;
-    private boolean isLongPress = false;
+    private static final String TAG = "OplusKeyHook";
+    private static final int ACTION_BUTTON_KEYCODE = 780;
     private static final long DOUBLE_CLICK_DELAY = 300;
     private static final long LONG_PRESS_TIME = 495;
-    private static Context systemContext;
 
-    public void handleLoadPackage(LoadPackageParam lpparam) {
+    private final XposedModule module;
+    private final SharedPreferences preferences;
+    private long lastDownTime;
+    private long lastUpTime;
+    private int clickCount;
+    private boolean isLongPress;
 
-        if (!lpparam.packageName.equals("android")) {
+    public KeyHook(XposedModule module, SharedPreferences preferences) {
+        this.module = module;
+        this.preferences = preferences;
+    }
+
+    public void hook(ClassLoader classLoader) throws ReflectiveOperationException {
+        Class<?> strategy = Class.forName(
+                "com.android.server.policy.StrategyActionButtonKeyLaunchApp", false, classLoader);
+        Method intercept = strategy.getDeclaredMethod("actionInterceptKeyBeforeQueueing",
+                KeyEvent.class, int.class, int.class, boolean.class, boolean.class);
+        module.hook(intercept).intercept(chain -> {
+            KeyEvent event = (KeyEvent) chain.getArg(0);
+            boolean down = (boolean) chain.getArg(3);
+            boolean interactive = (boolean) chain.getArg(4);
+            if (event.getKeyCode() == ACTION_BUTTON_KEYCODE
+                    && (preferences.contains("single_type") || preferences.contains("double_type")
+                    || preferences.contains("long_type"))
+                    && handleKeyEvent(event, down, interactive, chain.getThisObject())) {
+                return null;
+            }
+            return chain.proceed();
+        });
+    }
+
+    private boolean handleKeyEvent(KeyEvent event, boolean down, boolean interactive, Object strategy) {
+        long now = System.currentTimeMillis();
+        if (event.getAction() == KeyEvent.ACTION_DOWN && down) {
+            lastDownTime = now;
+            isLongPress = false;
+            new Thread(() -> {
+                try {
+                    Thread.sleep(LONG_PRESS_TIME);
+                    if (lastUpTime < lastDownTime && !isLongPress) {
+                        isLongPress = true;
+                        log("触发长按事件");
+                        handleClick("long_", interactive, strategy);
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }).start();
+            return true;
+        }
+
+        if (event.getAction() != KeyEvent.ACTION_UP || down) {
+            return false;
+        }
+        lastUpTime = now;
+        if (isLongPress) {
+            return true;
+        }
+        clickCount++;
+        if (clickCount == 2 && (now - lastDownTime) < DOUBLE_CLICK_DELAY) {
+            log("触发双击事件");
+            handleClick("double_", interactive, strategy);
+            clickCount = 0;
+            return true;
+        }
+
+        new Thread(() -> {
+            try {
+                Thread.sleep(DOUBLE_CLICK_DELAY);
+                if (clickCount == 1 && !isLongPress) {
+                    log("触发短按事件");
+                    handleClick("single_", interactive, strategy);
+                }
+                clickCount = 0;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }).start();
+        return true;
+    }
+
+    private void log(String message) {
+        module.log(Log.INFO, TAG, message);
+    }
+
+    private static void callStrategyMethod(Object strategy, String name)
+            throws ReflectiveOperationException {
+        for (Class<?> type = strategy.getClass(); type != null; type = type.getSuperclass()) {
+            Method method;
+            try {
+                method = type.getDeclaredMethod(name);
+            } catch (NoSuchMethodException e) {
+                continue;
+            }
+            method.setAccessible(true);
+            method.invoke(strategy);
             return;
         }
+        throw new NoSuchMethodException(name);
+    }
 
-        sp = new XSharedPreferences("me.siowu.OplusKeyHook", "key_action");
-        sp.makeWorldReadable();
+    private static Context getSystemContext() throws ReflectiveOperationException {
+        Class<?> activityThread = Class.forName("android.app.ActivityThread");
+        return (Context) activityThread.getDeclaredMethod("currentApplication").invoke(null);
+    }
 
+    private void handleClick(String prefix, boolean interactive, Object strategy) {
         try {
-            Class<?> clazz = XposedHelpers.findClass(
-                    "com.android.server.policy.StrategyActionButtonKeyLaunchApp",
-                    lpparam.classLoader
-            );
-
-            if (clazz == null) {
-                XposedBridge.log("[Hook] Error: StrategyActionButtonKeyLaunchApp class not found");
+            if (!interactive) {
+                if (!preferences.getBoolean(prefix + "screen_off", true)) {
+                    return;
+                }
+                callStrategyMethod(strategy, "wakeup");
             }
-
-            XposedHelpers.findAndHookMethod(clazz,
-                    "actionInterceptKeyBeforeQueueing",
-                    KeyEvent.class, int.class, int.class, boolean.class, boolean.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                            KeyEvent event = (KeyEvent) param.args[0];
-                            int keyCode = event.getKeyCode();
-                            boolean down = (boolean) param.args[3];
-                            boolean interactive = (boolean) param.args[4]; // 屏幕状态：true=亮屏，false=熄屏
-                            Object currentStrategy = param.thisObject;
-
-                            if (keyCode == 780) {
-                                long now = System.currentTimeMillis();
-                                // 🔽=== 按下事件 ACTION_DOWN ===🔽
-                                if (event.getAction() == KeyEvent.ACTION_DOWN && down) {
-                                    lastDownTime = now;
-                                    isLongPress = false;
-                                    // 启动一个判定长按的线程
-                                    new Thread(() -> {
-                                        try {
-                                            Thread.sleep(LONG_PRESS_TIME);
-                                            // 若超过495ms仍未抬起，则判定为长按
-                                            if (lastUpTime < lastDownTime && !isLongPress) {
-                                                isLongPress = true;
-                                                XposedBridge.log("触发长按事件");
-                                                handleClick("long_", interactive, currentStrategy);
-                                            }
-                                        } catch (Exception ignored) {
-                                        }
-                                    }).start();
-
-                                    param.setResult(null);
-                                    return;
-                                }
-
-                                // 🔼=== 抬起事件 ACTION_UP ===🔼
-                                if (event.getAction() == KeyEvent.ACTION_UP && !down) {
-                                    lastUpTime = now;
-                                    // 如果已被长按消耗，不处理短按和双击
-                                    if (isLongPress) {
-                                        param.setResult(null);
-                                        return;
-                                    }
-                                    clickCount++;
-
-                                    // 判断双击
-                                    if (clickCount == 2 && (now - lastDownTime) < DOUBLE_CLICK_DELAY) {
-                                        XposedBridge.log("触发双击事件");
-                                        handleClick("double_", interactive, currentStrategy);
-                                        clickCount = 0;
-                                        param.setResult(null);
-                                        return;
-                                    }
-
-                                    // 如果 250ms 内没有第二次点击，判定为短按
-                                    new Thread(() -> {
-                                        try {
-                                            Thread.sleep(DOUBLE_CLICK_DELAY);
-                                            if (clickCount == 1 && !isLongPress) {
-                                                XposedBridge.log("触发短按事件");
-                                                handleClick("single_", interactive, currentStrategy);
-                                            }
-                                            clickCount = 0;
-                                        } catch (Exception ignored) {
-                                        }
-                                    }).start();
-                                    param.setResult(null);
-                                }
-                            }
-
-
-                        }
-                    });
-        } catch (Throwable t) {
-            XposedBridge.log("[Hook] Error: " + t.getMessage());
+            doAction(prefix, strategy);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            module.log(Log.ERROR, TAG, "执行快捷键失败", e);
         }
     }
 
-
-    public void handleClick(String prefix, boolean interactive, Object currentStrategy) {
-        sp.reload();
-        if (interactive) {
-            XposedBridge.log("当前屏幕是亮屏状态");
-            doAction(prefix, currentStrategy);
+    private void doAction(String prefix, Object currentStrategy) throws ReflectiveOperationException {
+        log("开始执行快捷键操作");
+        if (preferences.getBoolean(prefix + "vibrate", true)) {
+            log("根据配置需要震动反馈");
+            callStrategyMethod(currentStrategy, "longPressStartVibrate");
         } else {
-            XposedBridge.log("当前屏幕是息屏状态");
-            if (sp.getBoolean(prefix + "screen_off", true)) {
-                XposedHelpers.callMethod(currentStrategy, "wakeup");
-                doAction(prefix, currentStrategy);
-            } else {
-                XposedBridge.log("根据配置设定 不执行操作");
-            }
+            log("根据配置不需要震动反馈");
         }
-    }
-
-    public void doAction(String prefix, Object currentStrategy) {
-        XposedBridge.log("开始执行快捷键操作");
-        sp.reload();
-        if (sp.getBoolean(prefix + "vibrate", true)) {
-            XposedBridge.log("根据配置需要震动反馈");
-            XposedHelpers.callMethod(currentStrategy, "longPressStartVibrate");
-        } else {
-            XposedBridge.log("根据配置不需要震动反馈");
-        }
-        String type = sp.getString(prefix + "type", "");
-        XposedBridge.log("当前快捷键类型: " + type);
+        String type = preferences.getString(prefix + "type", "");
+        log("当前快捷键类型: " + type);
         switch (type) {
             case "无":
-                XposedBridge.log("不执行任何操作");
+                log("不执行任何操作");
                 break;
             case "常用功能":
                 doCommonAction(prefix);
@@ -172,15 +170,14 @@ public class KeyHook {
                 doCustomShell(prefix);
                 break;
             default:
-                XposedBridge.log("未获取到配置");
+                log("未获取到配置");
                 break;
         }
     }
 
-    public void doCommonAction(String prefix) {
-        sp.reload();
-        int index = sp.getInt(prefix + "common_index", 0);
-        XposedBridge.log("当前常用操作索引: " + index);
+    private void doCommonAction(String prefix) {
+        int index = preferences.getInt(prefix + "common_index", 0);
+        log("当前常用操作索引: " + index);
         switch (index) {
             case 0:
                 startWechatActivity("launch_type_offline_wallet");
@@ -203,35 +200,32 @@ public class KeyHook {
         }
     }
 
-    public void doCustomActivity(String prefix) {
-        sp.reload();
-        String activity = sp.getString(prefix + "activity", "");
-        String packageName = sp.getString(prefix + "package", "");
+    private void doCustomActivity(String prefix) {
+        String activity = preferences.getString(prefix + "activity", "");
+        String packageName = preferences.getString(prefix + "package", "");
         if (activity.isEmpty() || packageName.isEmpty()) {
-            XposedBridge.log("自定义Activity为空");
+            log("自定义Activity为空");
             return;
         }
         startActivity(packageName, activity);
     }
 
-    public void doCustomUrlScheme(String prefix) {
-        sp.reload();
-        String scheme = sp.getString(prefix + "url", "");
+    private void doCustomUrlScheme(String prefix) {
+        String scheme = preferences.getString(prefix + "url", "");
         if (scheme.isEmpty()) {
-            XposedBridge.log("自定义UrlScheme为空");
+            log("自定义UrlScheme为空");
             return;
         }
         startSchemeAsBrowser(scheme);
     }
 
-    public void doXiaobuShortcuts(String prefix) {
-        sp.reload();
-        String scheme = sp.getString(prefix + "xiaobu_shortcuts", "");
+    private void doXiaobuShortcuts(String prefix) {
+        String scheme = preferences.getString(prefix + "xiaobu_shortcuts", "");
         if (scheme.isEmpty()) {
-            XposedBridge.log("小布快捷指令ID为空");
+            log("小布快捷指令ID为空");
             return;
         }
-        XposedBridge.log("小布快捷指令ID: " + scheme);
+        log("小布快捷指令ID: " + scheme);
         executeXiaoBuShortcut(scheme, "");
     }
 
@@ -240,10 +234,7 @@ public class KeyHook {
     private void startActivity(String pkgName, String targetActivity) {
         try {
             // 1. 获取系统上下文（Hook系统进程可直接拿到）
-            Context systemContext = (Context) XposedHelpers.callStaticMethod(
-                    XposedHelpers.findClass("android.app.ActivityThread", null),
-                    "currentApplication"
-            );
+            Context systemContext = getSystemContext();
             // 2. 构造启动微信的Intent
             Intent intent = new Intent();
             // 设置微信包名和目标Activity
@@ -254,9 +245,9 @@ public class KeyHook {
 
             // 3. 启动Activity（和负一屏的核心步骤完全一致）
             systemContext.startActivity(intent);
-            XposedBridge.log("成功启动指定Activity: " + targetActivity);
+            log("成功启动指定Activity: " + targetActivity);
         } catch (Throwable t) {
-            XposedBridge.log("启动指定Activity失败: " + t.getMessage());
+            log("启动指定Activity失败: " + t.getMessage());
         }
     }
 
@@ -264,12 +255,9 @@ public class KeyHook {
     private void startWechatActivity(String targetActivity) {
         try {
             // 1. 获取系统上下文（ActivityThread.currentApplication() 返回 Application）
-            Context systemContext = (Context) XposedHelpers.callStaticMethod(
-                    XposedHelpers.findClass("android.app.ActivityThread", null),
-                    "currentApplication"
-            );
+            Context systemContext = getSystemContext();
             if (systemContext == null) {
-                XposedBridge.log("startWechatPayCode: systemContext == null");
+                log("startWechatPayCode: systemContext == null");
                 return;
             }
 
@@ -287,9 +275,9 @@ public class KeyHook {
 
             // 3. 启动（以 systemContext 发起，确保调用者是系统）
             systemContext.startActivity(intent);
-            XposedBridge.log("startWechatPayCode: started ShortCutDispatchAction -> offline wallet");
+            log("startWechatPayCode: started ShortCutDispatchAction -> offline wallet");
         } catch (Throwable t) {
-            XposedBridge.log("startWechatPayCode: failed: " + t);
+            log("startWechatPayCode: failed: " + t);
         }
     }
 
@@ -297,12 +285,9 @@ public class KeyHook {
     private boolean startSchemeAsBrowser(String schemeUri) {
         try {
             // 获取系统 Application Context（必须在系统进程里调用才可靠）
-            Context systemContext = (Context) XposedHelpers.callStaticMethod(
-                    XposedHelpers.findClass("android.app.ActivityThread", null),
-                    "currentApplication"
-            );
+            Context systemContext = getSystemContext();
             if (systemContext == null) {
-                XposedBridge.log("startSchemeAsBrowser: systemContext == null");
+                log("startSchemeAsBrowser: systemContext == null");
                 return false;
             }
 
@@ -315,25 +300,22 @@ public class KeyHook {
 
             // 启动
             systemContext.startActivity(intent);
-            XposedBridge.log("startSchemeAsBrowser: started scheme -> " + schemeUri);
+            log("startSchemeAsBrowser: started scheme -> " + schemeUri);
             return true;
         } catch (Throwable t) {
-            XposedBridge.log("startSchemeAsBrowser: failed to start scheme: " + t);
+            log("startSchemeAsBrowser: failed to start scheme: " + t);
             return false;
         }
     }
 
-    public static void executeXiaoBuShortcut(String tag, String widgetCode) {
+    private void executeXiaoBuShortcut(String tag, String widgetCode) {
 
-        Context systemContext = (Context) XposedHelpers.callStaticMethod(
-                XposedHelpers.findClass("android.app.ActivityThread", null),
-                "currentApplication"
-        );
-        if (systemContext == null) {
-            XposedBridge.log("startWechatPayCode: systemContext == null");
-            return;
-        }
         try {
+            Context systemContext = getSystemContext();
+            if (systemContext == null) {
+                log("executeXiaoBuShortcut: systemContext == null");
+                return;
+            }
             Uri uri = Uri.parse("content://com.coloros.shortcuts.basecard.provider.FunctionSpecProvider");
 
             Bundle params = new Bundle();
@@ -357,13 +339,10 @@ public class KeyHook {
     private void startFlashMemoryService() {
         try {
             // 获取系统上下文
-            Context systemContext = (Context) XposedHelpers.callStaticMethod(
-                    XposedHelpers.findClass("android.app.ActivityThread", null),
-                    "currentApplication"
-            );
+            Context systemContext = getSystemContext();
 
             if (systemContext == null) {
-                XposedBridge.log("triggerFlashMemoryService: systemContext is null");
+                log("triggerFlashMemoryService: systemContext is null");
                 return;
             }
 
@@ -380,43 +359,35 @@ public class KeyHook {
                 systemContext.startService(intent);
             }
 
-            XposedBridge.log("成功触发一键闪记服务");
+            log("成功触发一键闪记服务");
         } catch (Throwable t) {
-            XposedBridge.log("triggerFlashMemoryService error: " + t.getMessage());
+            log("triggerFlashMemoryService error: " + t.getMessage());
         }
     }
 
     private void doCustomShell(String prefix) {
-        sp.reload();
-        String cmd = sp.getString(prefix + "shell", "");
+        String cmd = preferences.getString(prefix + "shell", "");
         if (cmd.isEmpty()) {
-            XposedBridge.log("自定义Shell为空");
+            log("自定义Shell为空");
             return;
         }
 
         try {
             // 获取系统上下文
-            Context systemContext = (Context) XposedHelpers.callStaticMethod(
-                    XposedHelpers.findClass("android.app.ActivityThread", null),
-                    "currentApplication"
-            );
+            Context systemContext = getSystemContext();
 
             if (systemContext == null) {
-                XposedBridge.log("systemContext 为 null，无法发送广播");
+                log("systemContext 为 null，无法发送广播");
                 return;
             }
 
-            // 改为隐式广播，使用自定义 action
-            Intent intent = new Intent("me.siowu.OplusKeyHook.TRIGGER");
-            intent.putExtra("cmd", cmd);
-
-            // 发送广播（隐式广播，需要接收方已动态注册该 action）
+            Intent intent = new Intent(LauncherHook.ACTION_RUN_SHELL)
+                    .setPackage(LauncherHook.PACKAGE_NAME)
+                    .putExtra(LauncherHook.EXTRA_COMMAND, cmd);
             systemContext.sendBroadcast(intent);
 
-            XposedBridge.log("已发送隐式广播，执行 Shell: " + cmd);
-
         } catch (Throwable t) {
-            XposedBridge.log("发送广播失败: " + Log.getStackTraceString(t));
+            log("发送广播失败: " + Log.getStackTraceString(t));
         }
     }
 
