@@ -3,98 +3,95 @@ package me.siowu.OplusKeyHook.hooks;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.Log;
 import android.widget.Toast;
 
-import de.robv.android.xposed.IXposedHookLoadPackage;
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
-public class ShortcutsHook implements IXposedHookLoadPackage {
+import io.github.libxposed.api.XposedModule;
+
+public class ShortcutsHook {
+
+    private static final String TAG = "ShortcutsHook";
 
     private static Context mContext = null;
 
-    @Override
-    public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) throws Throwable {
-
-        if (!lpparam.packageName.equals("com.coloros.shortcuts")) {
-            return;
-        }
-
+    public void hook(XposedModule module, ClassLoader classLoader) {
         try {
             // 直接 hook 指定的 MainActivity
-            Class<?> mainActivityClass = XposedHelpers.findClass(
+            Class<?> mainActivityClass = Class.forName(
                     "com.coloros.shortcuts.ui.MainActivity",
-                    lpparam.classLoader
+                    false,
+                    classLoader
             );
+            Method onCreateMethod = mainActivityClass.getDeclaredMethod("onCreate", Bundle.class);
 
-            XposedHelpers.findAndHookMethod(
-                    mainActivityClass,
-                    "onCreate",
-                    android.os.Bundle.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                            mContext = (Context) param.thisObject;
-                            XposedBridge.log("ShortcutsHook: Successfully obtained Context from MainActivity");
-                        }
-                    }
-            );
+            module.hook(onCreateMethod).intercept(chain -> {
+                Object result = chain.proceed();
+                mContext = (Context) chain.getThisObject();
+                module.log(Log.INFO, TAG, "Successfully obtained Context from MainActivity");
+                return result;
+            });
 
             // 目标类 = k8.a
-            Class<?> clazz = XposedHelpers.findClass(
-                    "k8.a",
-                    lpparam.classLoader
+            Class<?> targetClass = Class.forName("k8.a", false, classLoader);
+            Class<?> shortcutClass = Class.forName(
+                    "com.coloros.shortcuts.framework.db.entity.Shortcut",
+                    false,
+                    classLoader
             );
 
             // 目标方法 = i(Shortcut shortcut, boolean z, int i)
-            XposedHelpers.findAndHookMethod(
-                    clazz,
+            Method targetMethod = targetClass.getDeclaredMethod(
                     "i",
-                    XposedHelpers.findClass("com.coloros.shortcuts.framework.db.entity.Shortcut", lpparam.classLoader),
+                    shortcutClass,
                     boolean.class,
-                    int.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) throws Throwable {
-                            Object shortcutObj = param.args[0];
-
-                            if (shortcutObj != null) {
-                                try {
-                                    // shortcut.tag
-                                    String tag = (String) XposedHelpers.getObjectField(shortcutObj, "tag");
-                                    String des = (String) XposedHelpers.getObjectField(shortcutObj, "des");
-
-                                    XposedBridge.log("成功获取到快捷方式信息 DES: " + des);
-                                    XposedBridge.log("成功获取到快捷方式信息 ID: " + tag);
-
-                                    // 复制到剪贴板并显示Toast
-                                    if (tag != null) {
-                                        copyToClipboardAndToast(tag);
-                                    } else {
-                                        XposedBridge.log("快捷方式ID为空");
-                                    }
-                                } catch (Throwable e) {
-                                    XposedBridge.log("ShortcutsHook: failed read tag: " + e);
-                                }
-                            } else {
-                                XposedBridge.log("ShortcutsHook: shortcut is null");
-                            }
-                        }
-                    }
+                    int.class
             );
 
+            module.hook(targetMethod).intercept(chain -> {
+                Object shortcutObj = chain.getArg(0);
+
+                if (shortcutObj != null) {
+                    try {
+                        Field tagField = shortcutClass.getDeclaredField("tag");
+                        tagField.setAccessible(true);
+                        String tag = (String) tagField.get(shortcutObj);
+
+                        Field desField = shortcutClass.getDeclaredField("des");
+                        desField.setAccessible(true);
+                        String des = (String) desField.get(shortcutObj);
+
+                        module.log(Log.INFO, TAG, "成功获取到快捷方式信息 DES: " + des);
+                        module.log(Log.INFO, TAG, "成功获取到快捷方式信息 ID: " + tag);
+
+                        // 复制到剪贴板并显示Toast
+                        if (tag != null) {
+                            copyToClipboardAndToast(tag, module);
+                        } else {
+                            module.log(Log.WARN, TAG, "快捷方式ID为空");
+                        }
+                    } catch (Throwable e) {
+                        module.log(Log.ERROR, TAG, "failed to read shortcut tag", e);
+                    }
+                } else {
+                    module.log(Log.WARN, TAG, "shortcut is null");
+                }
+
+                return chain.proceed();
+            });
         } catch (Throwable t) {
-            XposedBridge.log("ShortcutsHook failed: " + t);
+            module.log(Log.ERROR, TAG, "ShortcutsHook failed", t);
         }
     }
 
-    private void copyToClipboardAndToast(final String tag) {
+    private void copyToClipboardAndToast(final String tag, final XposedModule module) {
         if (mContext == null) {
-            XposedBridge.log("ShortcutsHook: Context is still null, cannot copy to clipboard");
+            module.log(Log.WARN, TAG, "Context is still null, cannot copy to clipboard");
             return;
         }
 
@@ -113,14 +110,14 @@ public class ShortcutsHook implements IXposedHookLoadPackage {
                         String toastMessage = "快捷方式ID已复制到剪贴板";
                         Toast.makeText(mContext, toastMessage, Toast.LENGTH_LONG).show();
 
-                        XposedBridge.log("快捷方式ID复制成功");
-                    } catch (Exception e) {
-                        XposedBridge.log("快捷方式ID复制失败" + e);
+                        module.log(Log.INFO, TAG, "快捷方式ID复制成功");
+                    } catch (Throwable e) {
+                        module.log(Log.ERROR, TAG, "快捷方式ID复制失败", e);
                     }
                 }
             });
-        } catch (Exception e) {
-            XposedBridge.log("ShortcutsHook: Error setting up clipboard operation: " + e);
+        } catch (Throwable e) {
+            module.log(Log.ERROR, TAG, "Error setting up clipboard operation", e);
         }
     }
 }

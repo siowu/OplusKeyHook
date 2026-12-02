@@ -1,6 +1,6 @@
 <div align="center">
 
-# OplusKeyHook v1.4
+# OplusKeyHook v1.5
 
 **一款针对搭载ColorOS且配备快捷键的手机进行功能自定义的模块**
 
@@ -27,10 +27,18 @@
 
 ## 🚀使用教程
 
-1. 设备需安装Xposed环境并激活本模块
+1. 设备需安装支持 libxposed API 102 的 LSPosed（如 LSPosed 2.1.0 及以上）并激活本模块
 2. 将作用域勾选为「系统框架」
 3. 重启手机，打开模块选择需要定义的功能，保存即可立即生效  
    *注：仅首次激活和更新模块需要重启，后续在模块中修改按键功能无需重启*
+
+执行 Shell 命令时，还需要勾选「系统桌面」作用域并重启桌面。首次触发配置了 Shell 命令的快捷键时，在 Root 管理器中授权「系统桌面」。
+
+### 导入旧版配置
+
+激活新版后，点击「一键导入旧版配置」。应用会自动查找旧版 `key_action.xml`，必要时通过你已授予应用的 Root 权限读取，完成后将配置保存到 Remote Preferences。若新版已有设置，会先提示确认是否覆盖，覆盖范围包括对应快捷键设置及其中配置的 Shell 命令。
+
+如果旧文件不可见、已移走，或未授予应用 Root 权限，可使用「从备份文件导入」。此方式需要你已有 `key_action.xml` 备份才能手动导入。旧文件通常位于 `/data/misc` 下，以 `prefs/me.siowu.OplusKeyHook/key_action.xml` 结尾，可用具备 Root 权限的文件管理器查找并备份。
 
 ## 🎯后续规划
 
@@ -40,12 +48,16 @@
 
 ## 📝更新日志
 
+v1.5 迁移到 libxposed API 102 和 Remote Preferences，并支持导入旧版配置
+
 v1.4 优化Shell命令执行方案，解决因后台限制导致的命令执行失败或延迟  
 v1.3 新增支持执行自定义Shell命令  
 v1.2 新增支持小布快捷指令、一键闪记、小布记忆  
 v1.1 新增区分短按、双击、长按功能
 
 ## 📄 贡献
+
+本地构建需要 JDK 17、Gradle 9.3.1 和 Android SDK Platform 37.0。调试包可用 `gradle :app:assembleDebug` 构建。
 
 欢迎提交 [Issues](https://github.com/siowu/OplusKeyHook/issues) 与 [PRs](https://github.com/siowu/OplusKeyHook/pulls)！如果你希望适配更多应用或扩展功能，欢迎共建
 

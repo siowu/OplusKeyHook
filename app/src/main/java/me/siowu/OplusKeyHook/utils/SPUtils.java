@@ -1,75 +1,68 @@
 package me.siowu.OplusKeyHook.utils;
 
-import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
 
-public class SPUtils {
-    private static final String FILE_NAME = "key_action";
-    private static SharedPreferences sp;
+import io.github.libxposed.service.XposedService;
+import io.github.libxposed.service.XposedServiceHelper;
 
-    // 初始化（建议在 Application 或第一个 Activity 中调用一次）
-    public static void init(Context context) {
-        if (sp == null) {
-            sp = context.getApplicationContext().getSharedPreferences(FILE_NAME, Context.MODE_WORLD_READABLE);
+public final class SPUtils {
+    public static final String GROUP = "key_action";
+
+    private static boolean initialized;
+    private static XposedService service;
+    private static SharedPreferences preferences;
+    private static Runnable onConnectionChanged;
+
+    private SPUtils() {
+    }
+
+    // The activity and service callbacks use the main thread to share connection state.
+    public static void observeConnection(Runnable listener) {
+        onConnectionChanged = listener;
+        if (!initialized) {
+            initialized = true;
+            Handler main = new Handler(Looper.getMainLooper());
+            XposedServiceHelper.registerListener(new XposedServiceHelper.OnServiceListener() {
+                @Override
+                public void onServiceBind(XposedService connected) {
+                    main.post(() -> connect(connected));
+                }
+
+                @Override
+                public void onServiceDied(XposedService disconnected) {
+                    main.post(() -> {
+                        if (service == disconnected) {
+                            service = null;
+                            preferences = null;
+                            notifyConnectionChanged();
+                        }
+                    });
+                }
+            });
+        }
+        notifyConnectionChanged();
+    }
+
+    public static SharedPreferences getPreferences() {
+        return preferences;
+    }
+
+    private static void connect(XposedService connected) {
+        try {
+            preferences = connected.getRemotePreferences(GROUP);
+            service = connected;
+            notifyConnectionChanged();
+        } catch (XposedService.ServiceException e) {
+            Log.e("OplusKeyHook", "Unable to read remote preferences", e);
         }
     }
 
-    // 写入 String
-    public static void putString(String key, String value) {
-        if (sp != null) {
-            sp.edit().putString(key, value).apply();
-        }
-    }
-
-    // 读取 String
-    public static String getString(String key, String defValue) {
-        if (sp != null) {
-            return sp.getString(key, defValue);
-        }
-        return defValue;
-    }
-
-    // 写入 int
-    public static void putInt(String key, int value) {
-        if (sp != null) {
-            sp.edit().putInt(key, value).apply();
-        }
-    }
-
-    // 读取 int
-    public static int getInt(String key, int defValue) {
-        if (sp != null) {
-            return sp.getInt(key, defValue);
-        }
-        return defValue;
-    }
-
-    // 写入 boolean
-    public static void putBoolean(String key, boolean value) {
-        if (sp != null) {
-            sp.edit().putBoolean(key, value).apply();
-        }
-    }
-
-    // 读取 boolean
-    public static boolean getBoolean(String key, boolean defValue) {
-        if (sp != null) {
-            return sp.getBoolean(key, defValue);
-        }
-        return defValue;
-    }
-
-    // 删除指定 key
-    public static void remove(String key) {
-        if (sp != null) {
-            sp.edit().remove(key).apply();
-        }
-    }
-
-    // 清空所有数据
-    public static void clear() {
-        if (sp != null) {
-            sp.edit().clear().apply();
+    private static void notifyConnectionChanged() {
+        if (onConnectionChanged != null) {
+            onConnectionChanged.run();
         }
     }
 }

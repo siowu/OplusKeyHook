@@ -5,96 +5,89 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.os.Build;
+import android.util.Log;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
+import java.lang.reflect.Method;
 
-import de.robv.android.xposed.XC_MethodHook;
-import de.robv.android.xposed.XposedBridge;
-import de.robv.android.xposed.XposedHelpers;
-import de.robv.android.xposed.callbacks.XC_LoadPackage;
+import io.github.libxposed.api.XposedModule;
 
 public class LauncherHook {
-    private static boolean sRegistered = false;
+    private static final String TAG = "OplusKeyHook";
+    public static final String PACKAGE_NAME = "com.android.launcher";
+    static final String ACTION_RUN_SHELL = "me.siowu.OplusKeyHook.RUN_SHELL";
+    static final String EXTRA_COMMAND = "cmd";
+    // Only privileged senders may reach the launcher's root command receiver.
+    private static final String SENDER_PERMISSION = "android.permission.DEVICE_POWER";
 
-    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        if (!"com.android.launcher".equals(lpparam.packageName))
-            return;
+    private final XposedModule module;
+    private boolean registered;
 
-        Class<?> sysUiAppClass = XposedHelpers.findClass("com.android.common.LauncherApplication", lpparam.classLoader);
-        XposedHelpers.findAndHookMethod(sysUiAppClass, "onCreate", new XC_MethodHook() {
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                if (sRegistered) return;
-                Application app = (Application) param.thisObject;
-                registerCustomReceiver(app);
-                sRegistered = true;
+    public LauncherHook(XposedModule module) {
+        this.module = module;
+    }
+
+    public void hook(ClassLoader classLoader) throws ReflectiveOperationException {
+        Class<?> launcherApplication = Class.forName(
+                "com.android.common.LauncherApplication", false, classLoader);
+        Method onCreate = launcherApplication.getDeclaredMethod("onCreate");
+        module.hook(onCreate).intercept(chain -> {
+            Object result = chain.proceed();
+            if (!registered) {
+                registerShellReceiver((Application) chain.getThisObject());
+                registered = true;
             }
+            return result;
         });
     }
 
-    private void registerCustomReceiver(Context context) {
+    private void registerShellReceiver(Context context) {
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context ctx, Intent intent) {
-                // 获取广播中的 cmd 参数
-                String cmd = intent.getStringExtra("cmd");
-                if (cmd == null || cmd.isEmpty()) {
-                    XposedBridge.log("未收到 cmd 参数，忽略执行");
-                    return;
+                String command = intent.getStringExtra(EXTRA_COMMAND);
+                if (command != null && !command.isEmpty()) {
+                    new Thread(() -> execShell(command), "OplusKeyHook-shell").start();
                 }
-
-                XposedBridge.log("收到命令: " + cmd);
-
-                // 在新线程中执行 shell 命令，避免阻塞广播接收器主线程
-                new Thread(() -> {
-                    execShell(cmd);
-                }).start();
             }
         };
-
-        IntentFilter filter = new IntentFilter();
-        filter.addAction("me.siowu.OplusKeyHook.TRIGGER");
-
-        // 注意：此处需要 minSdk >= 26 或使用反射，否则报错
-        // 若 minSdk < 26，请改用反射方式注册
-        context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
-        XposedBridge.log("自定义广播接收器已在 launcher 中成功注册");
+        IntentFilter filter = new IntentFilter(ACTION_RUN_SHELL);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, SENDER_PERMISSION, null,
+                    Context.RECEIVER_EXPORTED);
+        } else {
+            context.registerReceiver(receiver, filter, SENDER_PERMISSION, null);
+        }
+        module.log(Log.INFO, TAG, "已在系统桌面注册 Shell 命令接收器");
     }
 
-    private void execShell(String cmd) {
-        Process p = null;
+    private void execShell(String command) {
+        Process process = null;
         try {
-            p = Runtime.getRuntime().exec("su");
-
-            OutputStreamWriter os = new OutputStreamWriter(p.getOutputStream());
-            BufferedReader is = new BufferedReader(new InputStreamReader(p.getInputStream()));
-            BufferedReader es = new BufferedReader(new InputStreamReader(p.getErrorStream()));
-
-            // 写入命令
-            os.write(cmd + "\n");
-            os.write("exit\n");
-            os.flush();
-
-            // 读取输出
-            String line;
-            StringBuilder out = new StringBuilder();
-            while ((line = is.readLine()) != null) out.append(line).append("\n");
-
-            StringBuilder err = new StringBuilder();
-            while ((line = es.readLine()) != null) err.append(line).append("\n");
-
-            int exit = p.waitFor();
-
-            XposedBridge.log("命令执行结束 exit=" + exit);
-            if (out.length() > 0) XposedBridge.log("输出:\n" + out);
-            if (err.length() > 0) XposedBridge.log("错误:\n" + err);
-
-        } catch (Exception e) {
-            XposedBridge.log("Shell 执行异常: " + e);
+            process = new ProcessBuilder("su").redirectErrorStream(true).start();
+            try (OutputStreamWriter input = new OutputStreamWriter(process.getOutputStream())) {
+                input.write(command);
+                input.write("\nexit\n");
+            }
+            try (BufferedReader output = new BufferedReader(
+                    new InputStreamReader(process.getInputStream()))) {
+                while (output.readLine() != null) {
+                    // Drain stdout and stderr while the process runs.
+                }
+            }
+            module.log(Log.INFO, TAG, "命令执行结束 exit=" + process.waitFor());
+        } catch (IOException e) {
+            module.log(Log.ERROR, TAG, "Shell 执行异常", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } finally {
-            if (p != null) p.destroy();
+            if (process != null) {
+                process.destroy();
+            }
         }
     }
 }
